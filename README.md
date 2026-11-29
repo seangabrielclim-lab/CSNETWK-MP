@@ -75,10 +75,46 @@ Elijah Rexson Mayor
  > verboseLogger.py
 
 **AI Usage:**
-AI-assisted tools were used during the creation of this laboratory experiment to help with:
-1. How it was used - AI-assisted tool
-2. How it was used - AI-assisted tool
-3. How it was used - AI-assisted tool
+AI-assisted tools were used during the creation of this machine project to assist with the following tasks:
+1. Military Resolution & End-of-Game scoring consensus
+   > Debugging code snippets
+     - AI-assisted tool: Gemini
+     - Overview: AI was used to debug and recognize indentation and syntax in Python. It mainly focused on the 'calculated_sum' in "check_score_account", formatting the import, and            returning 'None' within numerous return statements. It also evaluated additional functions: the scoring category/treasuring, military resolution, end-game packet/payload                builders, and scientific wildcard combo.
+   > Protocol and Assembling Constants
+     - AI-assisted tool: Gemini
+     - Overview: AI was used to arrange the scoring of the end-of-game and timeout figures. It was also organized for the constants of error/disconnect nodes and end-of-age.
+     
+2. Verbose mode (message logging, toggle on/off)
+   > Runtime logic and Debugging code snippets
+     - AI-assisted tool: Gemini
+     - Overview: AI was used to debug and recognize indentation and syntax in Python. It mainly focused on the timestamp method calls, constructor "__init__", payload/bytearray              handling in "messageLog", and formatting print statements. It also toggled snippets of the code using booleans, and logging/unpacketing packets were made in "logRawPacket."
+   > Mapping names of messages
+     - AI-assisted tool: Gemini
+     - Overview: AI was used to format codes for message types in "get_name_message." It also verified that the names/codes of message types align with the protocol/scoring constants.
+       
+3. Project task name
+   > Type of AI usage
+     - AI-assisted tool: Tool
+     - Overview: How it was used.
+   > Type of AI usage
+     - AI-assisted tool: Tool
+     - Overview: How it was used.
+  
+4. Project task name
+   > Type of AI usage
+     - AI-assisted tool: Tool
+     - Overview: How it was used.
+   > Type of AI usage
+     - AI-assisted tool: Tool
+     - Overview: How it was used.
+
+5. Project task name
+   > Type of AI usage
+     - AI-assisted tool: Tool
+     - Overview: How it was used.
+   > Type of AI usage
+     - AI-assisted tool: Tool
+     - Overview: How it was used.
 
 **Any known limitations or deviations from the RFC**
 > Protocol-level constraints
