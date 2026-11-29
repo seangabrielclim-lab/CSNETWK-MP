@@ -15,16 +15,18 @@ Elijah Rexson Mayor
 
 **Build and run instructions, including how to enable verbose mode**
 > Prerequisites
- - Text
- - Text
+ - Python must be installed on your device to execute the peer instances.
+ - The files from the ZIP folder must be extracted or downloaded from the project repository link, and ensure they are all in the same directory.
+ - UDP socket communication must be allowed across the configured ports/hosts for every peer instance.
 
-> Running peer instances
- - Text
- - Text
+> Executing peer instances
+ - A terminal window must be opened for every peer instance to be initiated.
+ - The peer entry must be executed with its corresponding network/peer parameters, specifically for port, host, and peer configuration/ID.
 
 > Toggle & enable verbose mode
- - Text
- - Text
+ - Begin every peer instance with the startup argument/verbose flag.
+ - While a peer is being executed, the verbose mode must be toggled either on or off at runtime.
+ - Every peer displays all sent and received messages for that instance to the console in an understandable labelled format when verbose mode is enabled.
 
 **Work Distribution Matrix**
 Derk Cheng
@@ -78,6 +80,9 @@ Elijah Rexson Mayor
 - Verbose mode (message logging, toggle on/off)
  > name_messages.py
  > verboseLogger.py
+
+- README / documentation / AI disclosure
+  > README.md
 
 **AI Usage:**
 AI-assisted tools were used during the creation of this machine project to assist with the following tasks:
