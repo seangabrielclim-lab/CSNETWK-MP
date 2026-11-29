@@ -1,5 +1,10 @@
 **CSNETWK Machine Project: 7WD — A Peer-to-Peer UDP Protocol for the Board Game 7 Wonders**
 
+**Overview:** A fully decentralized, peer-to-peer card-drafting game system following the 7 Wonders Draft Protocol (7WD) v1.
+
+**Course:** CSNETWK - Introduction to Computer Networks
+**Section:** S01
+
 **Members:**
 Derk Cheng
 Craig Xander Hing
