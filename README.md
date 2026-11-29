@@ -121,12 +121,10 @@ AI-assisted tools were used during the creation of this machine project to assis
      - AI-assisted tool: Tool
      - Overview: How it was used.
 
-**Any known limitations or deviations from the RFC**
-> Protocol-level constraints
- - Text
- - Text
-
-> Integration & execution limits
- - Text
- - Text
- - Text
+**Known limitations and deviations from the RFC**
+> Military Resolution & End-of-Game scoring consensus
+  - The 7WD functions without a central bank, referee, or dealer; each peer autonomously calculates and counterchecks scores from the game state's local perspective (with peer            disconnections managed by consensus instead of unilateral action).
+  - Any divergence in edge cases or peer game state in the applied consensus/scoring logic can influence score agreement.
+> Project task name
+  - Description.
+  - Description.
