@@ -18,16 +18,16 @@ from codec import (
 try:
     from draft import DraftHooks as _BaseDraftHooks
 except ImportError:
-    class _BaseDraftHooks:  # Fallback if imported standalone without draft.py
+    class _BaseDraftHooks:
         pass
 
-T_RESOURCE_TIMEOUT = 5.0  # default: 5 seconds
+T_RESOURCE_TIMEOUT = 5.0  # 5 seconds
 
 
 @dataclass
 class PeerTableauView:
     """
-    Publicly observable state of a peer derived strictly from the Public Log
+    Publicly observable state of a peer derived strictly from the Public Log (Section 2 & 7.9).
     """
     seat: int
     peer_id: int
@@ -61,9 +61,9 @@ class AffordabilityResult:
     recommended_purchases: List[TradePurchase]
 
 
-# -----------------------------
-# Pricing & Discount Rules 
-# -----------------------------
+# ----------------------------
+# Pricing & Discount Rules
+# ----------------------------
 def compute_unit_price(
     buyer: PeerTableauView,
     direction: str,  # "LEFT" or "RIGHT"
@@ -100,9 +100,9 @@ def compute_unit_price(
     return 2
 
 
-# ---------------------------------------------------------------------------
-# Pre-Commit Affordability & Optimal Purchase Planner 
-# ---------------------------------------------------------------------------
+# ------------------------------------------------------
+# Pre-Commit Affordability & Optimal Purchase Planner
+# ------------------------------------------------------
 def compute_missing_resources(
     buyer: PeerTableauView,
     required_resources: Dict[str, int],
@@ -159,7 +159,6 @@ def evaluate_build_affordability(
     left_neighbor: Optional[PeerTableauView] = None,
     right_neighbor: Optional[PeerTableauView] = None,
 ) -> AffordabilityResult:
- 
     if card_name in buyer.built_cards:
         return AffordabilityResult(
             affordable=False,
@@ -239,16 +238,10 @@ def evaluate_build_affordability(
     )
 
 
-# -----------------------------------
+# -----------------------------------------
 # Stateful Resource Trading Manager 
-# -----------------------------------
+# -----------------------------------------
 class ResourceTradingManager:
-    """
-    Manages both sides of Section 7.9 Resource Trading (as seller and as buyer),
-    including T_RESOURCE_TIMEOUT (5s) single-retry and discard fallback.
-    Delegates mesh-wide disconnect consensus on query timeout to Derk's
-    `on_resource_timeout` callback (`core.resource_timeout(neighbor_pid)`).
-    """
 
     def __init__(
         self,
@@ -431,8 +424,11 @@ class ResourceTradingManager:
     def build_fallback_discard_announcement(age: int, turn: int) -> Dict:
         return {"action": "DISCARD", "age": age, "turn": turn}
 
-
 class ResourceTradingHooks(_BaseDraftHooks):
+    """
+    Implements Derk's DraftHooks directly inside resource_trading.py so no separate
+    bridge file is needed. Attach to Derk's GameCore via `attach_to_core(...)`.
+    """
 
     def __init__(
         self,
@@ -512,6 +508,36 @@ class ResourceTradingHooks(_BaseDraftHooks):
             right_neighbor=self.tableaux.get(right_pid),
         )
         return result.affordable
+
+    def on_reveal(self, engine, pid, payload):
+        self._init_tableaux(engine.layout)
+        if payload.get("action") != "BUILD" or pid not in self.tableaux:
+            return
+        card_id = payload.get("card_id")
+        if not card_id or card_id not in self.card_db:
+            return
+
+        left_pid = self.core.m.left_of(pid)
+        right_pid = self.core.m.right_of(pid)
+        card = self.card_db[card_id]
+
+        result = evaluate_build_affordability(
+            buyer=self.tableaux[pid],
+            buyer_coins=self.coins_by_pid[pid],
+            card_name=card_id,
+            resource_cost=card.get("cost", {}),
+            coin_cost=card.get("coin_cost", 0),
+            chain_from=card.get("chain_from", []),
+            left_neighbor=self.tableaux.get(left_pid),
+            right_neighbor=self.tableaux.get(right_pid),
+        )
+        if not result.affordable:
+            self.core.dm.report(
+                "PROTOCOL_VIOLATION",
+                pid,
+                f"revealed unaffordable BUILD for {card_id} (coins={self.coins_by_pid[pid]}, "
+                f"needed={result.total_coin_cost})",
+            )
 
     def resolve(self, engine, age, turn, card_id, action, nonce, done):
         self._init_tableaux(engine.layout)
@@ -638,6 +664,8 @@ class ResourceTradingHooks(_BaseDraftHooks):
 
     # --- Wire Handlers ---
     def _on_resource_query(self, sender_pid: int, payload: Dict) -> None:
+        if sender_pid not in self.tableaux:
+            return
         me = self.core.m.my_id
         direction = "LEFT" if sender_pid == self.core.m.left_of(me) else "RIGHT"
         offer = self.trading.handle_incoming_query(
@@ -650,11 +678,20 @@ class ResourceTradingHooks(_BaseDraftHooks):
         self.core.net.send(sender_pid, MSG_RESOURCE_OFFER, offer)
 
     def _on_resource_offer(self, sender_pid: int, payload: Dict) -> None:
+        if sender_pid not in self.tableaux:
+            return
         sender_seat = self.tableaux[sender_pid].seat
         self.trading.record_incoming_offer(sender_seat, payload)
         self.tick()
 
     def _on_resource_buy(self, sender_pid: int, payload: Dict) -> None:
+        """
+        Validates the incoming RESOURCE_BUY against the active offer.
+        Coin balances for both buyer and seller are updated cleanly once when
+        the buyer broadcasts ACTION_ANNOUNCE (preventing double-counting).
+        """
+        if sender_pid not in self.tableaux:
+            return
         sender_seat = self.tableaux[sender_pid].seat
         self.trading.handle_incoming_buy(
             buyer_seat=sender_seat,
@@ -662,15 +699,36 @@ class ResourceTradingHooks(_BaseDraftHooks):
             qty=payload["qty"],
             coins=payload["coins"],
         )
-        self.coins_by_pid[self.core.m.my_id] += payload["coins"]
 
     def _on_action_announce(self, sender_pid: int, payload: Dict) -> None:
+        """
+        Updates the Public Log view and reconciles coin balances across all peers.
+        Also enforces Section 7.8 Step 5: a zero-cost BUILD must match a valid
+        chain_from prerequisite (or an inherently free card), else PROTOCOL_VIOLATION.
+        """
         if sender_pid not in self.tableaux:
             return
+        if sender_pid == self.core.m.my_id:
+            return
+
         act = payload["action"]
         if act == "BUILD":
-            self._record_built_card(sender_pid, payload["card_id"])
+            card_id = payload["card_id"]
             cp = payload["cost_paid"]
+
+            if cp["coins"] == 0 and not cp["resources_bought"] and card_id in self.card_db:
+                card = self.card_db[card_id]
+                has_resource_or_coin_cost = bool(card.get("cost")) or card.get("coin_cost", 0) > 0
+                chain_prereqs = card.get("chain_from", [])
+                built_set = set(self.tableaux[sender_pid].built_cards)
+                if has_resource_or_coin_cost and not any(p in built_set for p in chain_prereqs):
+                    self.core.dm.report(
+                        "PROTOCOL_VIOLATION",
+                        sender_pid,
+                        f"zero-cost BUILD for {card_id} without a valid chain_from prerequisite",
+                    )
+
+            self._record_built_card(sender_pid, card_id)
             self.coins_by_pid[sender_pid] -= cp["coins"]
             for item in cp["resources_bought"]:
                 seller_pid = self.core.m.peer_at_seat(item["from_seat"])
@@ -694,7 +752,17 @@ class ResourceTradingHooks(_BaseDraftHooks):
 
 
 def attach_to_core(core, card_db=None, wonder_db=None, **kwargs) -> ResourceTradingHooks:
-    """One-line helper to bind ResourceTradingHooks onto Derk's GameCore instance."""
+    """
+    One-line helper to bind ResourceTradingHooks onto Derk's GameCore instance
+    and ensure core.tick() automatically drives trading timeout retries.
+    """
     hooks = ResourceTradingHooks(core, card_db=card_db, wonder_db=wonder_db, **kwargs)
     core.hooks = hooks
+    orig_tick = core.tick
+
+    def _wrapped_tick():
+        orig_tick()
+        hooks.tick()
+
+    core.tick = _wrapped_tick
     return hooks
