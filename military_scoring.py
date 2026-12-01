@@ -116,7 +116,7 @@ def compute_scientific_score(tablets, compasses, gears, wildcards = 0):
     return top_score
 
 def compute_treasury_score(coins):
-    return max(0, coins)
+    return max(0, coins) // 3
 
 def make_score_account(
     military, wonder, guilds, scientific, coins, civilian, commercial,
