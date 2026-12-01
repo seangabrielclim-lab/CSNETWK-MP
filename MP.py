@@ -4,10 +4,12 @@ import struct
 import threading
 import json
 import secrets
-from constants import LOBBY_PORT, LOBBY_START_ACK, LOBBY_START_VOTE, BLANK, T_LOBBY_TIMEOUT, T_LOBBY_ANNOUNCE_INTERVAL, LOBBY_PRESENCE, SENTINEL, MIN_PLAYERS, MAX_PLAYERS, LOBBY_LEAVE, T_LOBBY_STALE, T_LOBBY_QUIET
+from constants import DISCONNECT, LOBBY_PORT, LOBBY_START_ACK, LOBBY_START_VOTE, BLANK, T_LOBBY_TIMEOUT, T_LOBBY_ANNOUNCE_INTERVAL, LOBBY_PRESENCE, SENTINEL, MIN_PLAYERS, MAX_PLAYERS, LOBBY_LEAVE, T_LOBBY_STALE, T_LOBBY_QUIET
 from collections import defaultdict
 from states import State
 import time
+from transport import Transport 
+from game_core import GameCore
 
 GAME_PORT = 0
 listening = True
@@ -280,6 +282,33 @@ while not done:
             game.close()
             state = State.IDLE
         if state == State.INIT:
-            #future code
-            print("thing")
+            ids = sorted(roster.keys())
+            my_id = ids.index(lobby_self_id) + 1
+            peers = {i + 1: (roster[k][1], roster[k][2]) for i, k in enumerate(ids)}
+
+            transport = Transport(game, my_id, hashed, peers)
+            transport.start()
+            transport.start_discovery()
+            live = transport.wait_for_peers()
+
+            if len(live) + 1 < MIN_PLAYERS:                    # 11.1: abort before dealing
+                for pid in live:
+                    transport.send(pid, DISCONNECT, {"reason": "QUORUM_LOST"}, reliable=False)
+                transport.stop(); game.close()
+                state = State.ABORT
+            else:
+                core = GameCore(my_id, sorted(live | {my_id}), transport)
+                # attach_to_core(core, card_db=..., wonder_db=...)  <- must happen before core.start()
+                transport.set_handler(core.dispatch)
+                transport.on_channel_failed = core.channel_failed
+                core.m.listeners.append(lambda pid, reason: transport.close_channel(pid))
+                core.start()                                   # begins the seed ceremony (7.6)
+                state = State.SEEDING
+
+                while not core.m.aborted and not (core.draft and core.draft.phase == "DONE"):
+                    core.tick()
+                    time.sleep(0.05)                           # your card-choice input also goes in this loop
+                transport.stop(); game.close()
+                state = State.DONE
+                done = True               
 print("End")
