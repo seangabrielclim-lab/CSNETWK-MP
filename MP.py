@@ -35,7 +35,13 @@ from verboseLogger import verboseMode
 # ---------------------------------------------------------------------------
 parser = argparse.ArgumentParser(description="7WD Peer-to-Peer Client")
 parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose packet logging")
+parser.add_argument("-a", "--auto", action="store_true", help="Auto-play turns for fast end-to-end testing")
 args = parser.parse_args()
+AUTO_PLAY = args.auto
+
+#parser = argparse.ArgumentParser(description="7WD Peer-to-Peer Client")
+#parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose packet logging")
+#args = parser.parse_args()
 
 vlog = verboseMode(allowed=args.verbose, peerLabel="LOBBY")
 
@@ -605,7 +611,16 @@ def main():
                     info = CARDS.get(c, {})
                     cost_str = f"cost={info.get('cost') or 'Free'} coins={info.get('coin_cost', 0)}"
                     print(f"  [{idx}] {c} ({info.get('color')}) - {cost_str} | {info.get('effect', '')}")
-                print("Commands: '<num> build' | '<num> wonder' | '<num> discard' | '/dm <pid> <msg>' | '/gm <msg>' | '/verbose' | '/quit'")
+                if AUTO_PLAY:
+                    chosen_card, chosen_action = hand[0], "DISCARD"
+                    for c in hand:
+                        if hooks.can_build(engine, c):
+                            chosen_card, chosen_action = c, "BUILD"
+                            break
+                    ok, msg = core.submit_choice(chosen_card, chosen_action)
+                    print(f"[AUTO] Submitted {chosen_action} {chosen_card} -> ok={ok} ({msg})")
+                else:
+                    print("Commands: '<num> build' | '<num> wonder' | '<num> discard' | '/dm <pid> <msg>' | '/gm <msg>' | '/verbose' | '/quit'")
 
             hooks = attach_to_core(
                 core,
