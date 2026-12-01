@@ -1,7 +1,7 @@
 # Type codes for messages from the RFC
-END_AGE = 0x11
-REPORT_SCORE = 0x12
-END_GAME = 0x13
+AGE_END = 0x11
+SCORE_REPORT = 0x12
+GAME_END = 0x13
 ERROR = 0x14
 DISCONNECT = 0x17
 
