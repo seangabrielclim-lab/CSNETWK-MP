@@ -1,13 +1,3 @@
-"""
-resource_trading.py — RFC 7WD-1 Section 7.9 Resource Trading Engine & GameCore Hooks
-Assigned to: Craig Xander Hing
-Covers:
-  - Trading discount calculation (West/East Trading Post, Marketplace, Olympia Side B Stage 1)
-  - Pre-commit build affordability verification using Public Log + own coins
-  - Seller-side handling of RESOURCE_QUERY -> RESOURCE_OFFER and RESOURCE_BUY
-  - Buyer-side trade orchestration, T_RESOURCE_TIMEOUT (5s) single-retry & fallback to DISCARD
-  - Direct integration with Derk's GameCore & DraftHooks (delegating timeout consensus to core.resource_timeout)
-"""
 
 import time
 from collections import Counter
@@ -31,13 +21,13 @@ except ImportError:
     class _BaseDraftHooks:  # Fallback if imported standalone without draft.py
         pass
 
-T_RESOURCE_TIMEOUT = 5.0  # Section 10 default: 5 seconds
+T_RESOURCE_TIMEOUT = 5.0  # default: 5 seconds
 
 
 @dataclass
 class PeerTableauView:
     """
-    Publicly observable state of a peer derived strictly from the Public Log (Section 2 & 7.9).
+    Publicly observable state of a peer derived strictly from the Public Log
     """
     seat: int
     peer_id: int
@@ -71,9 +61,9 @@ class AffordabilityResult:
     recommended_purchases: List[TradePurchase]
 
 
-# ---------------------------------------------------------------------------
-# Pricing & Discount Rules (RFC 7WD-1 Section 7.9 & Card Database Notes)
-# ---------------------------------------------------------------------------
+# -----------------------------
+# Pricing & Discount Rules 
+# -----------------------------
 def compute_unit_price(
     buyer: PeerTableauView,
     direction: str,  # "LEFT" or "RIGHT"
@@ -81,7 +71,7 @@ def compute_unit_price(
 ) -> int:
     """
     Computes the resource trading price per unit (1 or 2 coins) based strictly
-    on the BUYER's own built structures and Wonder stages (Section 7.9):
+    on the BUYER's own built structures and Wonder stages:
       - West Trading Post: Raw materials (W, O, S, C) from LEFT neighbor -> 1 coin
       - East Trading Post: Raw materials (W, O, S, C) from RIGHT neighbor -> 1 coin
       - Marketplace: Manufactured goods (G, P, L) from EITHER neighbor -> 1 coin
@@ -111,7 +101,7 @@ def compute_unit_price(
 
 
 # ---------------------------------------------------------------------------
-# Pre-Commit Affordability & Optimal Purchase Planner (Section 7.8 & 7.9)
+# Pre-Commit Affordability & Optimal Purchase Planner 
 # ---------------------------------------------------------------------------
 def compute_missing_resources(
     buyer: PeerTableauView,
@@ -169,10 +159,7 @@ def evaluate_build_affordability(
     left_neighbor: Optional[PeerTableauView] = None,
     right_neighbor: Optional[PeerTableauView] = None,
 ) -> AffordabilityResult:
-    """
-    Section 7.9: Determines BEFORE CARD_COMMIT whether a BUILD is payable using
-    only the buyer's Public Log view and current coin count.
-    """
+ 
     if card_name in buyer.built_cards:
         return AffordabilityResult(
             affordable=False,
@@ -252,9 +239,9 @@ def evaluate_build_affordability(
     )
 
 
-# ---------------------------------------------------------------------------
-# Stateful Resource Trading Manager (Section 7.9)
-# ---------------------------------------------------------------------------
+# -----------------------------------
+# Stateful Resource Trading Manager 
+# -----------------------------------
 class ResourceTradingManager:
     """
     Manages both sides of Section 7.9 Resource Trading (as seller and as buyer),
@@ -445,14 +432,7 @@ class ResourceTradingManager:
         return {"action": "DISCARD", "age": age, "turn": turn}
 
 
-# ---------------------------------------------------------------------------
-# Direct Integration With Derk's GameCore & DraftHooks (draft.py / game_core.py)
-# ---------------------------------------------------------------------------
 class ResourceTradingHooks(_BaseDraftHooks):
-    """
-    Implements Derk's DraftHooks directly inside resource_trading.py so no separate
-    bridge file is needed. Attach to Derk's GameCore via `attach_to_core(...)`.
-    """
 
     def __init__(
         self,
@@ -481,7 +461,6 @@ class ResourceTradingHooks(_BaseDraftHooks):
             on_resource_timeout=self._on_neighbor_timeout,
         )
 
-        # Register Section 7.9 & Public Log handlers on Derk's GameCore
         self.core.extra_handlers[MSG_RESOURCE_QUERY] = self._on_resource_query
         self.core.extra_handlers[MSG_RESOURCE_OFFER] = self._on_resource_offer
         self.core.extra_handlers[MSG_RESOURCE_BUY] = self._on_resource_buy

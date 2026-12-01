@@ -1,7 +1,3 @@
-"""
-test_7wd.py — Unit, Protocol Compliance, and Interoperability Test Suite
-Assigned to: Craig Xander Hing
-"""
 
 import hashlib
 import struct
@@ -287,11 +283,10 @@ class TestTeamModuleInterop(unittest.TestCase):
         logger.logRawPacket("SEND", pkt, unpack_for_verbose_logger, peerAddress=("127.0.0.1", 9000))
 
     def test_interop_with_derk_game_core(self):
-        """Verifies attach_to_core connects directly to Derk's GameCore if his files are present."""
         try:
             from game_core import GameCore
         except ImportError:
-            self.skipTest("Derk's game_core.py not in directory")
+            self.skipTest("game_core.py not in directory")
 
         class DummyTransport:
             def __init__(self):

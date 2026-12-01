@@ -1,11 +1,11 @@
-# constants.py - Complete RFC 7WD-1 Constants
+# constants.py
 LOBBY_PORT = 7777
 BLANK = "0.0.0.0"
 MIN_PLAYERS = 3
 MAX_PLAYERS = 7
 SENTINEL = 0xFFFF
 
-# Message Types (RFC Section 8.1)
+# Message Types
 LOBBY_PRESENCE = 0x01
 LOBBY_LEAVE = 0x02
 LOBBY_START_VOTE = 0x03
@@ -35,7 +35,7 @@ GROUP_MESSAGE = 0x19
 # Reliability & Disconnection
 RETRY_MAX = 6
 
-# Timers (RFC Section 10)
+# Timers
 T_ACK_DELAY = 0.05
 RTO_INIT = 0.2
 RTO_MAX = 3.2
