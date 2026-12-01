@@ -20,6 +20,17 @@ def make_session_id(thing):
     id = hashlib.sha256(thing.encode("utf-8")).digest()
     return id[:16]
 
+def find_peer_by_addr(roster, addr):
+    # Exact (ip, port) match first
+    for k, v in roster.items():
+        if addr == (v[1], v[2]):
+            return k
+    # Fallback: match by ephemeral game port if local routing altered source IP
+    for k, v in roster.items():
+        if addr[1] == v[2]:
+            return k
+    return None
+
 def build_packet(msgtype, sesID, sendID, another_thing, flags, SEQ, ACK):
     if another_thing is None:
         body = b""
@@ -54,7 +65,7 @@ def send_vote(s, hashed, roster):
     s.sendto(full_message, ("255.255.255.255", LOBBY_PORT))
 
 def send_vote_ack(s, hashed, hashed_participants):
-    message_body = { "participants_hash": hashed_participants }
+    message_body = {"participants_hash": hashed_participants}
     full_message = build_packet(LOBBY_START_ACK, hashed, SENTINEL, message_body, 0, 0, 0)
     s.sendto(full_message, ("255.255.255.255", LOBBY_PORT))
 
@@ -109,6 +120,8 @@ while not done:
         #making the listening socket
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         sock.settimeout(0.2)
         sock.bind((BLANK, LOBBY_PORT))
@@ -163,14 +176,17 @@ while not done:
                         peer_list = body["participants"]
                         if sorted(roster.keys()) == peer_list:
                             hashed_participants = hash_participants(peer_list)
-                            send_vote_ack(game, hashed, hashed_participants)
                             if active_hash != hashed_participants:
+                                active_hash = hashed_participants
                                 acks_received = {lobby_self_id}
-                                active_hash = hash_participants(sorted(roster.keys()))
-                            peer_key = next((k for k, v in roster.items() if addr == (v[1], v[2])), None)
-                            if peer_key != None and roster.get(peer_key)[2] == addr[1]:
-                                acks_received.add(lobby_self_id)
+
+                            peer_key = find_peer_by_addr(roster, addr)
+                            if peer_key is not None:
                                 acks_received.add(peer_key)
+
+                            send_vote_ack(game, hashed, hashed_participants)
+                            print(f"[LOBBY] Vote matched from {addr}. ACKs: {len(acks_received)}/{len(roster)}")
+
                             if acks_received == set(roster.keys()):
                                 state = State.INIT
                                 sock.close()
@@ -185,15 +201,14 @@ while not done:
                             last_roster_change = time.perf_counter()
 
                     if hashed == sesID and msgType == LOBBY_START_ACK:
-                        if active_hash == body.get("participants_hash"):
-                            active_hash = body.get("participants_hash")
-                            peer_key = next((k for k, v in roster.items() if addr == (v[1], v[2])), None)
-                            if peer_key != None and roster.get(peer_key)[2] == addr[1]:
-                                acks_received.add(lobby_self_id)
-                                acks_received.add(peer_key)
+                        peer_key = find_peer_by_addr(roster, addr)
+                        print(f"[LOBBY] ACK from {addr} -> key={peer_key}, hash_match={active_hash == body.get('participants_hash')}")
+                        if active_hash == body.get("participants_hash") and peer_key is not None:
+                            acks_received.add(peer_key)
+                            print(f"[LOBBY] ACKs: {len(acks_received)}/{len(roster)}")
                         if acks_received == set(roster.keys()):
                             state = State.INIT
-                            sock.close()  
+                            sock.close()
 
             except socket.timeout:
                 pass
@@ -215,14 +230,16 @@ while not done:
             #minimum 3 players
             if MIN_PLAYERS <= len(roster) <= MAX_PLAYERS:
                 if time.perf_counter() - last_roster_change >= T_LOBBY_QUIET:
-                    sorted_peers = sorted(roster.keys())
-                    print("Minimum player count met, initiate voting.")
-                    if (time.perf_counter() - last_vote_sent >= T_LOBBY_QUIET):
+                    if time.perf_counter() - last_vote_sent >= T_LOBBY_QUIET:
+                        sorted_peers = sorted(roster.keys())
+                        current_hash = hash_participants(sorted_peers)
                         last_vote_sent = time.perf_counter()
-                        if active_hash != hash_participants(sorted_peers):
-                            active_hash = hash_participants(sorted_peers)
+                        if active_hash != current_hash:
+                            active_hash = current_hash
                             acks_received = {lobby_self_id}
+                        print(f"[LOBBY] Proposing start. ACKs: {len(acks_received)}/{len(roster)}")
                         send_vote(game, hashed, roster)
+                        send_vote_ack(game, hashed, current_hash)
 
         #T_LOBBY_TIMEOUT is hit
         if state == State.LOBBY_SEARCHING:
@@ -244,29 +261,34 @@ while not done:
                             header, body = received
                                             
                             ver, msgType, flags, res, sesID, sendID, bodyLen, seqn, ackn = header
+                            # Inside LOBBY_START_VOTE handler:
                             if hashed == sesID and msgType == LOBBY_START_VOTE:
                                 peer_list = body["participants"]
                                 if sorted(roster.keys()) == peer_list:
                                     hashed_participants = hash_participants(peer_list)
-                                    send_vote_ack(game, hashed, hashed_participants)
                                     if active_hash != hashed_participants:
+                                        active_hash = hashed_participants
                                         acks_received = {lobby_self_id}
-                                        active_hash = hash_participants(sorted(roster.keys()))
-                                    peer_key = next((k for k, v in roster.items() if addr == (v[1], v[2])), None)
-                                    if peer_key != None and roster.get(peer_key)[2] == addr[1]:
-                                        acks_received.add(lobby_self_id)
+                                    
+                                    peer_key = find_peer_by_addr(roster, addr)
+                                    if peer_key is not None:
                                         acks_received.add(peer_key)
+
+                                    # Always re-broadcast ACK upon receiving a matching vote (RFC 7.4)
+                                    send_vote_ack(game, hashed, hashed_participants)
+                                    print(f"[LOBBY] Vote matched. ACKs: {len(acks_received)}/{len(roster)}")
+
                                     if acks_received == set(roster.keys()):
                                         state = State.INIT
                                         sock.close()
 
+                            # Inside LOBBY_START_ACK handler:
                             if hashed == sesID and msgType == LOBBY_START_ACK:
                                 if active_hash == body.get("participants_hash"):
-                                    active_hash = body.get("participants_hash")
-                                    peer_key = next((k for k, v in roster.items() if addr == (v[1], v[2])), None)
-                                    if peer_key != None and roster.get(peer_key)[2] == addr[1]:
-                                        acks_received.add(lobby_self_id)
+                                    peer_key = find_peer_by_addr(roster, addr)
+                                    if peer_key is not None:
                                         acks_received.add(peer_key)
+                                        print(f"[LOBBY] Received ACK from {roster[peer_key][0]}. ACKs: {len(acks_received)}/{len(roster)}")
                                 if acks_received == set(roster.keys()):
                                     state = State.INIT
                                     sock.close()
