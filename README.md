@@ -42,19 +42,13 @@ Derk Cheng
 
 Craig Xander Hing
 - Resource Trading logic
- > filename.py
- > filename.py
- > filename.py
+ > resource_trading.py
 
 - Message serialisation/deserialisation (all message types) 
- > filename.py
- > filename.py
- > filename.py
+ > codec.py
 
 - Testing & interoperability 
- > filename.py
- > filename.py
- > filename.py
+ > test_7wd.py
 
 Sean Gabriel Lim
 - UDP socket handling, message framing, and per-peer channel management
@@ -105,13 +99,13 @@ AI-assisted tools were used during the creation of this machine project to assis
      - AI-assisted tool: Tool
      - Overview: How it was used.
   
-4. Project task name
-   > Type of AI usage
+4. Message serialisation/deserialisation (all message types), Interoperability helper formatting, Unit testing and debugging
+   > Bug fixes
+     - AI-assisted tool: Gemini
+     - Overview: AI was used to fix bugs caught during review, including preventing double-counting of seller coins across RESOURCE_BUY and ACTION_ANNOUNCE, adding PROTOCOL_VIOLATION checks for unaffordable reveals and invalid zero-cost chains, and auto-wrapping GameCore.tick().
+   > Specification requirement help
      - AI-assisted tool: Tool
-     - Overview: How it was used.
-   > Type of AI usage
-     - AI-assisted tool: Tool
-     - Overview: How it was used.
+     - Overview: AI was used to ensure strict compliance with RFC Sections 5 and 8 (reserved bits, sentinel 0xFFFF, field types, and error codes) in the codec.py code.
 
 5. Project task name
    > Type of AI usage
