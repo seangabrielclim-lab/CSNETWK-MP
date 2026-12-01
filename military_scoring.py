@@ -1,7 +1,7 @@
 import  itertools
-from    MP import build_packet
+from    codec import serialize_packet
 from    scoring_constants import(
-    END_AGE, REPORT_SCORE, END_GAME, ERROR,
+    AGE_END, SCORE_REPORT, GAME_END, ERROR,
     DISCONNECT, AGE_MISMATCH_ERR, SCORE_MISMATCH_ERR, TIMEOUT_DISC,
 )
 
@@ -123,7 +123,7 @@ def make_score_account(
 ):
     
     treasury = compute_treasury_score(coins)
-    sum = treasury + military + civilian + guilds + wonder + commercial + scientific
+    total = treasury + military + civilian + guilds + wonder + commercial + scientific
 
     return {
         "treasury": treasury,
@@ -133,63 +133,64 @@ def make_score_account(
         "wonder": wonder,
         "commercial": commercial,
         "scientific": scientific,
-        "sum": sum,
+        "total": total,
     }
 
 def check_score_account(awaited_account, gained_account):
-    groups = ("treasury", "military", "civilian", "guilds", "wonder", "commercial", "scientific",)
+    groups = ("treasury", "military", "civilian", "guilds", "wonder", "commercial", "scientific")
 
-    if not all(i in gained_account for i in groups + ("sum",)):
+    if not all(i in gained_account for i in groups + ("total",)):
         return False
     
     calculated_sum = sum(gained_account[i] for i in groups)
 
-    if gained_account["sum"] != calculated_sum:
+    if gained_account["total"] != calculated_sum:
         return False
     
-    return all(gained_account[i] == awaited_account[i] for i in groups + ("sum",))
+    return all(gained_account[i] == awaited_account[i] for i in groups + ("total",))
 
 def make_end_game_payload(seat_scores, seat_coins):
-    official_scores = []
+    final_scores = []
 
     for seat in sorted(seat_scores.keys()):
-        official_scores.append(
+        score_val = seat_scores[seat].get("total", seat_scores[seat].get("sum", 0))
+        final_scores.append(
             {
                 "seat": seat,
-                "sum": seat_scores[seat]["sum"],
+                "total": score_val,
                 "coins": seat_coins.get(seat, 0),
             }
         )
     
     winner = max(
-        official_scores, 
-        key = lambda entry: (entry["sum"], entry["coins"], entry["seat"]),
+        final_scores, 
+        key = lambda entry: (entry["total"], entry["coins"], entry["seat"]),
     )
 
     return {
-        "seat_winner": winner["seat"],
-        "official_scores": official_scores,
+        "winner_seat": winner["seat"],
+        "final_scores": final_scores,
     }
 
 def build_end_age_packet(session_id, sender_peer_id, seq, ack, age, shields, flags = 0):
     body = {"age": age, "shields": shields}
-    return build_packet(END_AGE, session_id, sender_peer_id, body, flags, seq, ack)
+    return serialize_packet(AGE_END, session_id, sender_peer_id, body, flags=flags, seq_num=seq, ack_num=ack)
 
 def build_score_account_packet(session_id, sender_peer_id, seq, ack, account, flags = 0):
-    return build_packet(REPORT_SCORE, session_id, sender_peer_id, account, flags, seq, ack)
+    return serialize_packet(SCORE_REPORT, session_id, sender_peer_id, account, flags=flags, seq_num=seq, ack_num=ack)
 
 def build_end_game_packet(session_id, sender_peer_id, seq, ack, seat_scores, seat_coins, flags = 0):
     body = make_end_game_payload(seat_scores, seat_coins)
-    return build_packet(END_GAME, session_id, sender_peer_id, body, flags, seq, ack)
+    return serialize_packet(GAME_END, session_id, sender_peer_id, body, flags=flags, seq_num=seq, ack_num=ack)
 
 def build_error_packet(session_id, sender_peer_id, seq, ack, code, offending_peer, detail, incident_id = None, flags = 0):
-    body = {"code": code, "offending_peer": offending_peer, "detail": detail,}
+    body = {"code": code, "offending_peer": offending_peer, "detail": detail}
 
     if incident_id is not None:
         body["incident_id"] = incident_id
 
-    return build_packet(ERROR, session_id, sender_peer_id, body, flags, seq, ack)
+    return serialize_packet(ERROR, session_id, sender_peer_id, body, flags=flags, seq_num=seq, ack_num=ack)
 
-def build_disconnect_packet(session_id, sender_peer_id, seq, ack, cause = TIMEOUT_DISC, flags = 0):
-    body = {"cause": cause}
-    return build_packet(DISCONNECT, session_id, sender_peer_id, body, flags, seq, ack)
+def build_disconnect_packet(session_id, sender_peer_id, seq, ack, reason = TIMEOUT_DISC, flags = 0):
+    body = {"reason": reason}
+    return serialize_packet(DISCONNECT, session_id, sender_peer_id, body, flags=flags, seq_num=seq, ack_num=ack)
