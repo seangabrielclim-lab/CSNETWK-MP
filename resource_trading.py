@@ -1,24 +1,43 @@
+"""
+resource_trading.py — RFC 7WD-1 Section 7.9 Resource Trading Engine & GameCore Hooks
+Assigned to: Craig Xander Hing
+Covers:
+  - Trading discount calculation (West/East Trading Post, Marketplace, Olympia Side B Stage 1)
+  - Pre-commit build affordability verification using Public Log + own coins
+  - Seller-side handling of RESOURCE_QUERY -> RESOURCE_OFFER and RESOURCE_BUY
+  - Buyer-side trade orchestration, T_RESOURCE_TIMEOUT (5s) single-retry & fallback to DISCARD
+  - Direct integration with Derk's GameCore & DraftHooks (delegating timeout consensus to core.resource_timeout)
+"""
 
-import secrets
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from codec import (
     RAW_RESOURCES,
     MANUFACTURED_RESOURCES,
     VALID_RESOURCES,
+    MSG_ACTION_ANNOUNCE,
+    MSG_RESOURCE_QUERY,
+    MSG_RESOURCE_OFFER,
+    MSG_RESOURCE_BUY,
     PacketValidationError,
 )
 
-T_RESOURCE_TIMEOUT = 5.0 
+try:
+    from draft import DraftHooks as _BaseDraftHooks
+except ImportError:
+    class _BaseDraftHooks:  # Fallback if imported standalone without draft.py
+        pass
+
+T_RESOURCE_TIMEOUT = 5.0  # Section 10 default: 5 seconds
 
 
 @dataclass
 class PeerTableauView:
     """
-    Publicly observable state of a peer derived strictly from the Public Log
+    Publicly observable state of a peer derived strictly from the Public Log (Section 2 & 7.9).
     """
     seat: int
     peer_id: int
@@ -27,8 +46,6 @@ class PeerTableauView:
     built_cards: List[str] = field(default_factory=list)
     built_wonder_stages: Set[int] = field(default_factory=set)  # 1-based stage indices
     # Fixed/tradable resources produced by Brown/Grey cards and starting Wonder resource.
-    # Note: Yellow/Wonder choice resources cannot be sold to neighbors
-    # in standard 7 Wonders rules; only Brown, Grey, and starting Wonder resource are tradable.
     tradable_production: Dict[str, int] = field(default_factory=dict)
     # Self-production may also include non-tradable choice resources (list of resource sets)
     self_choice_production: List[Set[str]] = field(default_factory=list)
@@ -54,25 +71,9 @@ class AffordabilityResult:
     recommended_purchases: List[TradePurchase]
 
 
-@dataclass
-class IncidentState:
-    """
-    Tracks a T_RESOURCE_TIMEOUT incident across the mesh until consensus is reached.
-    """
-    incident_id: str
-    reporter_seat: int
-    offending_peer_seat: int
-    created_at: float
-    corroborated_by_seats: Set[int] = field(default_factory=set)
-    local_ping_attempts: int = 0
-    local_ping_sent_at: Optional[float] = None
-    local_pong_received: bool = False
-    resolved_disconnected: bool = False
-
-
-# ----------------------------
-# Pricing & Discount Rules
-# ----------------------------
+# ---------------------------------------------------------------------------
+# Pricing & Discount Rules (RFC 7WD-1 Section 7.9 & Card Database Notes)
+# ---------------------------------------------------------------------------
 def compute_unit_price(
     buyer: PeerTableauView,
     direction: str,  # "LEFT" or "RIGHT"
@@ -80,7 +81,7 @@ def compute_unit_price(
 ) -> int:
     """
     Computes the resource trading price per unit (1 or 2 coins) based strictly
-    on the BUYER's own built structures and Wonder stages:
+    on the BUYER's own built structures and Wonder stages (Section 7.9):
       - West Trading Post: Raw materials (W, O, S, C) from LEFT neighbor -> 1 coin
       - East Trading Post: Raw materials (W, O, S, C) from RIGHT neighbor -> 1 coin
       - Marketplace: Manufactured goods (G, P, L) from EITHER neighbor -> 1 coin
@@ -109,20 +110,19 @@ def compute_unit_price(
     return 2
 
 
-# ---------------------------------------------------
-# Pre-Commit Affordability & Optimal Purchase Planner 
-# ---------------------------------------------------
+# ---------------------------------------------------------------------------
+# Pre-Commit Affordability & Optimal Purchase Planner (Section 7.8 & 7.9)
+# ---------------------------------------------------------------------------
 def compute_missing_resources(
     buyer: PeerTableauView,
     required_resources: Dict[str, int],
 ) -> Dict[str, int]:
     """
     Computes how many units of each resource the buyer still lacks after using
-    their own fixed production and any multi-resource choice cards
+    their own fixed production and any multi-resource choice cards (e.g., Caravansery/Forum).
     """
     needed = Counter({res: qty for res, qty in required_resources.items() if qty > 0})
 
-    # 1. Subtract fixed own production
     for res, qty in buyer.tradable_production.items():
         if res in needed:
             used = min(needed[res], qty)
@@ -133,7 +133,6 @@ def compute_missing_resources(
     if not needed or not buyer.self_choice_production:
         return dict(needed)
 
-    # 2. Greedily/backtracking assign choice production slots to cover remaining needs
     choices = [c for c in buyer.self_choice_production if any(r in needed for r in c)]
 
     def _search(idx: int, rem: Counter) -> Counter:
@@ -171,10 +170,9 @@ def evaluate_build_affordability(
     right_neighbor: Optional[PeerTableauView] = None,
 ) -> AffordabilityResult:
     """
-    Determines BEFORE CARD_COMMIT whether a BUILD is payable using
+    Section 7.9: Determines BEFORE CARD_COMMIT whether a BUILD is payable using
     only the buyer's Public Log view and current coin count.
     """
-    # Duplicate structure rule: cannot build a card with the exact same name twice
     if card_name in buyer.built_cards:
         return AffordabilityResult(
             affordable=False,
@@ -186,7 +184,6 @@ def evaluate_build_affordability(
             recommended_purchases=[],
         )
 
-    # Free build via chaining
     if chain_from and any(prereq in buyer.built_cards for prereq in chain_from):
         return AffordabilityResult(
             affordable=True,
@@ -203,7 +200,7 @@ def evaluate_build_affordability(
     trade_coins = 0
 
     for res, qty_needed in missing.items():
-        options: List[Tuple[int, PeerTableauView, int]] = []  # (unit_price, neighbor, avail_qty)
+        options: List[Tuple[int, PeerTableauView, int]] = []
         if left_neighbor is not None:
             avail_l = left_neighbor.tradable_production.get(res, 0)
             if avail_l > 0:
@@ -213,7 +210,6 @@ def evaluate_build_affordability(
             if avail_r > 0:
                 options.append((compute_unit_price(buyer, "RIGHT", res), right_neighbor, avail_r))
 
-        # Buy cheapest units first
         options.sort(key=lambda item: item[0])
         remaining_for_res = qty_needed
         for unit_price, neighbor, avail in options:
@@ -234,7 +230,6 @@ def evaluate_build_affordability(
             remaining_for_res -= buy_qty
 
         if remaining_for_res > 0:
-            # Neither neighbor (or combined neighbors) produces enough of this resource
             return AffordabilityResult(
                 affordable=False,
                 is_free_chain=False,
@@ -257,15 +252,28 @@ def evaluate_build_affordability(
     )
 
 
-# -------------------------------------------------------
-# Stateful Resource Trading & Incident Consensus Manager 
-# -------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Stateful Resource Trading Manager (Section 7.9)
+# ---------------------------------------------------------------------------
 class ResourceTradingManager:
+    """
+    Manages both sides of Section 7.9 Resource Trading (as seller and as buyer),
+    including T_RESOURCE_TIMEOUT (5s) single-retry and discard fallback.
+    Delegates mesh-wide disconnect consensus on query timeout to Derk's
+    `on_resource_timeout` callback (`core.resource_timeout(neighbor_pid)`).
+    """
 
-    def __init__(self, self_seat: int, self_peer_id: int, timeout_sec: float = T_RESOURCE_TIMEOUT):
+    def __init__(
+        self,
+        self_seat: int,
+        self_peer_id: int,
+        timeout_sec: float = T_RESOURCE_TIMEOUT,
+        on_resource_timeout: Optional[Callable[[int], None]] = None,
+    ):
         self.self_seat = self_seat
         self.self_peer_id = self_peer_id
         self.timeout_sec = timeout_sec
+        self.on_resource_timeout = on_resource_timeout
 
         # Seller-side active offers: (buyer_seat, resource) -> (qty_available, price_per_unit)
         self.active_offers_sent: Dict[Tuple[int, str], Tuple[int, int]] = {}
@@ -275,9 +283,6 @@ class ResourceTradingManager:
         self.pending_queries: Dict[Tuple[int, str], Dict] = {}
         self.received_offers: Dict[Tuple[int, str], Dict] = {}
         self.completed_purchases: List[TradePurchase] = []
-
-        # Mesh-wide timeout consensus tracking: incident_id -> IncidentState
-        self.incidents: Dict[str, IncidentState] = {}
 
     def reset_turn_state(self) -> None:
         self.active_offers_sent.clear()
@@ -297,14 +302,9 @@ class ResourceTradingManager:
         resource: str,
         requested_qty: int,
     ) -> Dict[str, int]:
-        """
-        Prepares the RESOURCE_OFFER payload in response to a neighbor's RESOURCE_QUERY.
-        Note: If the buyer sits to the seller's LEFT, then the seller sits to the buyer's RIGHT.
-        """
         if resource not in VALID_RESOURCES:
             raise PacketValidationError(f"Invalid resource queried: {resource}")
 
-        # Flip direction because discounts depend on the buyer's relation to the seller
         seller_side_relative_to_buyer = "RIGHT" if buyer_direction_from_seller == "LEFT" else "LEFT"
         unit_price = compute_unit_price(buyer_view, seller_side_relative_to_buyer, resource)
         qty_available = seller_view.tradable_production.get(resource, 0)
@@ -323,11 +323,6 @@ class ResourceTradingManager:
         qty: int,
         coins: int,
     ) -> bool:
-        """
-        Validates a neighbor's RESOURCE_BUY against our most recent RESOURCE_OFFER.
-        A neighbor MUST NOT decline a valid RESOURCE_BUY.
-        Returns True if valid and records the coins earned; raises PacketValidationError otherwise.
-        """
         offer = self.active_offers_sent.get((buyer_seat, resource))
         if offer is None:
             raise PacketValidationError(
@@ -349,7 +344,6 @@ class ResourceTradingManager:
                 error_code="MALFORMED_MESSAGE",
             )
 
-        # Deduct sold capacity for this turn and credit seller's coins
         self.active_offers_sent[(buyer_seat, resource)] = (qty_available - qty, price_per_unit)
         self.coins_earned_this_turn += coins
         return True
@@ -394,8 +388,11 @@ class ResourceTradingManager:
                     to_resend.append((entry["neighbor_seat"], {"resource": entry["resource"], "qty": entry["qty"]}))
                 else:
                     entry["timed_out"] = True
-                    if entry["neighbor_seat"] not in unresponsive_seats:
-                        unresponsive_seats.append(entry["neighbor_seat"])
+                    neighbor = entry["neighbor_seat"]
+                    if neighbor not in unresponsive_seats:
+                        unresponsive_seats.append(neighbor)
+                        if self.on_resource_timeout is not None:
+                            self.on_resource_timeout(neighbor)
 
         return to_resend, unresponsive_seats
 
@@ -404,11 +401,6 @@ class ResourceTradingManager:
         missing_resources: Dict[str, int],
         available_coins: int,
     ) -> Tuple[bool, List[TradePurchase]]:
-        """
-        Selects the cheapest combination of received RESOURCE_OFFERs to cover
-        missing_resources within available_coins.
-        Returns (success, purchases_to_send). If False, caller MUST fall back to DISCARD.
-        """
         selected: List[TradePurchase] = []
         total_coins = 0
 
@@ -450,144 +442,280 @@ class ResourceTradingManager:
 
     @staticmethod
     def build_fallback_discard_announcement(age: int, turn: int) -> Dict:
-        """
-        When no neighbor supplies a needed resource in time, the buyer
-        broadcasts ACTION_ANNOUNCE as a DISCARD (+3 coins).
-        """
         return {"action": "DISCARD", "age": age, "turn": turn}
 
-    # ------------------------------------------------
-    # Consensus Incident Handling (ERROR + PING/PONG)
-    # ------------------------------------------------
-    @staticmethod
-    def generate_incident_id() -> str:
-        return secrets.token_hex(8)
 
-    def create_local_timeout_incident(self, offending_peer_seat: int, now: Optional[float] = None) -> Dict:
-        """
-        Called by the querying peer after a neighbor fails to reply to RESOURCE_QUERY
-        even after 1 retry. Creates an IncidentState and returns the ERROR payload to broadcast.
-        """
-        ts = time.monotonic() if now is None else now
-        inc_id = self.generate_incident_id()
-        state = IncidentState(
-            incident_id=inc_id,
-            reporter_seat=self.self_seat,
-            offending_peer_seat=offending_peer_seat,
-            created_at=ts,
-            corroborated_by_seats={self.self_seat},
+# ---------------------------------------------------------------------------
+# Direct Integration With Derk's GameCore & DraftHooks (draft.py / game_core.py)
+# ---------------------------------------------------------------------------
+class ResourceTradingHooks(_BaseDraftHooks):
+    """
+    Implements Derk's DraftHooks directly inside resource_trading.py so no separate
+    bridge file is needed. Attach to Derk's GameCore via `attach_to_core(...)`.
+    """
+
+    def __init__(
+        self,
+        core,
+        card_db: Optional[Dict[str, Dict]] = None,
+        wonder_db: Optional[Dict[Tuple[str, str], Dict]] = None,
+        initial_coins: int = 3,
+        on_turn_prompt: Optional[Callable] = None,
+        on_age_done: Optional[Callable] = None,
+        on_game_done: Optional[Callable] = None,
+    ):
+        self.core = core
+        self.card_db = card_db or {}
+        self.wonder_db = wonder_db or {}
+        self.on_turn_prompt = on_turn_prompt
+        self.on_age_done = on_age_done
+        self.on_game_done = on_game_done
+
+        self.coins_by_pid: Dict[int, int] = {pid: initial_coins for pid in core.m.all_ids}
+        self.tableaux: Dict[int, PeerTableauView] = {}
+        self._active_resolve: Optional[Dict] = None
+
+        self.trading = ResourceTradingManager(
+            self_seat=0,
+            self_peer_id=core.m.my_id,
+            on_resource_timeout=self._on_neighbor_timeout,
         )
-        self.incidents[inc_id] = state
-        return {
-            "code": "TIMEOUT",
-            "offending_peer": offending_peer_seat,
-            "detail": f"RESOURCE_QUERY timeout against seat {offending_peer_seat} after retry",
-            "incident_id": inc_id,
-        }
 
-    def receive_timeout_error_report(
-        self,
-        sender_seat: int,
-        error_payload: Dict,
-        live_seats: Set[int],
-        now: Optional[float] = None,
-    ) -> Dict[str, Optional[object]]:
-        """
-        Handles an incoming broadcast ERROR { code: "TIMEOUT", offending_peer, incident_id }.
-          - Records sender_seat's corroboration for that exact incident_id.
-          - If we have not yet probed offending_peer for this incident, schedules a PING check.
-          - Checks whether ALL live peers (excluding offending_peer) have now corroborated
-            this exact incident_id -> if so, consensus is reached to mark offending_peer DISCONNECTED.
-        """
-        ts = time.monotonic() if now is None else now
-        inc_id = error_payload.get("incident_id")
-        offending_seat = error_payload["offending_peer"]
+        # Register Section 7.9 & Public Log handlers on Derk's GameCore
+        self.core.extra_handlers[MSG_RESOURCE_QUERY] = self._on_resource_query
+        self.core.extra_handlers[MSG_RESOURCE_OFFER] = self._on_resource_offer
+        self.core.extra_handlers[MSG_RESOURCE_BUY] = self._on_resource_buy
+        self.core.extra_handlers[MSG_ACTION_ANNOUNCE] = self._on_action_announce
 
-        if not inc_id:
-            return {"action": "IGNORE", "should_disconnect_offender": False}
-
-        inc = self.incidents.get(inc_id)
-        if inc is None:
-            inc = IncidentState(
-                incident_id=inc_id,
-                reporter_seat=sender_seat,
-                offending_peer_seat=offending_seat,
-                created_at=ts,
+    def _init_tableaux(self, layout: Dict) -> None:
+        if self.tableaux:
+            return
+        self.trading.self_seat = layout["seat_of"][self.core.m.my_id]
+        for pid, seat in layout["seat_of"].items():
+            board, side = layout["boards"][pid]
+            start_res = self.wonder_db.get((board, side), {}).get("starting_resource")
+            prod = {start_res: 1} if start_res else {}
+            self.tableaux[pid] = PeerTableauView(
+                seat=seat,
+                peer_id=pid,
+                wonder_board=board,
+                wonder_side=side,
+                tradable_production=prod,
             )
-            self.incidents[inc_id] = inc
 
-        # Guard against conflicting reports reusing an incident_id for a different peer
-        if inc.offending_peer_seat != offending_seat:
-            return {"action": "IGNORE", "should_disconnect_offender": False}
+    def _on_neighbor_timeout(self, neighbor_seat: int) -> None:
+        neighbor_pid = self.core.m.peer_at_seat(neighbor_seat)
+        if neighbor_pid is not None:
+            self.core.resource_timeout(neighbor_pid)
 
-        inc.corroborated_by_seats.add(sender_seat)
+    # --- DraftHooks interface ---
+    def on_turn_start(self, engine, age, turn, hand):
+        self._init_tableaux(engine.layout)
+        self.trading.reset_turn_state()
+        if self.on_turn_prompt is not None:
+            self.on_turn_prompt(engine, age, turn, hand)
 
-        # Check if consensus across all live peers (other than the offender) is already met
-        required_voters = {s for s in live_seats if s != offending_seat}
-        if required_voters and required_voters.issubset(inc.corroborated_by_seats):
-            inc.resolved_disconnected = True
-            return {
-                "action": "CONSENSUS_DISCONNECT",
-                "offending_peer": offending_seat,
-                "incident_id": inc_id,
-                "should_disconnect_offender": True,
+    def can_build(self, engine, card_id):
+        self._init_tableaux(engine.layout)
+        me = self.core.m.my_id
+        left_pid = self.core.m.left_of(me)
+        right_pid = self.core.m.right_of(me)
+        card = self.card_db.get(card_id, {})
+
+        result = evaluate_build_affordability(
+            buyer=self.tableaux[me],
+            buyer_coins=self.coins_by_pid[me],
+            card_name=card_id,
+            resource_cost=card.get("cost", {}),
+            coin_cost=card.get("coin_cost", 0),
+            chain_from=card.get("chain_from", []),
+            left_neighbor=self.tableaux.get(left_pid),
+            right_neighbor=self.tableaux.get(right_pid),
+        )
+        return result.affordable
+
+    def resolve(self, engine, age, turn, card_id, action, nonce, done):
+        self._init_tableaux(engine.layout)
+        me = self.core.m.my_id
+
+        if action != "BUILD":
+            if action == "DISCARD":
+                self.coins_by_pid[me] += 3
+                announce = {"action": "DISCARD", "age": age, "turn": turn}
+            else:
+                stage_idx = len(self.tableaux[me].built_wonder_stages) + 1
+                self.tableaux[me].built_wonder_stages.add(stage_idx)
+                announce = {"action": "WONDER_STAGE", "age": age, "turn": turn, "stage_index": stage_idx}
+            self.core.net.broadcast(MSG_ACTION_ANNOUNCE, announce)
+            done(action)
+            return
+
+        left_pid = self.core.m.left_of(me)
+        right_pid = self.core.m.right_of(me)
+        card = self.card_db.get(card_id, {})
+
+        plan = evaluate_build_affordability(
+            buyer=self.tableaux[me],
+            buyer_coins=self.coins_by_pid[me],
+            card_name=card_id,
+            resource_cost=card.get("cost", {}),
+            coin_cost=card.get("coin_cost", 0),
+            chain_from=card.get("chain_from", []),
+            left_neighbor=self.tableaux.get(left_pid),
+            right_neighbor=self.tableaux.get(right_pid),
+        )
+
+        if not plan.missing_resources:
+            self.coins_by_pid[me] -= plan.coin_cost_to_bank
+            self._record_built_card(me, card_id)
+            announce = {
+                "action": "BUILD",
+                "age": age,
+                "turn": turn,
+                "card_id": card_id,
+                "cost_paid": {"coins": plan.coin_cost_to_bank, "resources_bought": []},
             }
+            self.core.net.broadcast(MSG_ACTION_ANNOUNCE, announce)
+            done("BUILD")
+            return
 
-        # Otherwise, if this peer hasn't started its own PING/PONG verification yet, start it now
-        if self.self_seat != offending_seat and self.self_seat not in inc.corroborated_by_seats and inc.local_ping_attempts == 0:
-            inc.local_ping_attempts = 1
-            inc.local_ping_sent_at = ts
-            return {
-                "action": "SEND_PING",
-                "target_seat": offending_seat,
-                "incident_id": inc_id,
-                "should_disconnect_offender": False,
-            }
+        now = self.core.clock()
+        self._active_resolve = {
+            "age": age,
+            "turn": turn,
+            "card_id": card_id,
+            "plan": plan,
+            "done": done,
+        }
+        for res, qty in plan.missing_resources.items():
+            for n_pid in (left_pid, right_pid):
+                if n_pid is not None and self.tableaux[n_pid].tradable_production.get(res, 0) > 0:
+                    n_seat = self.tableaux[n_pid].seat
+                    q_payload = self.trading.register_outgoing_query(n_seat, res, qty, now=now)
+                    self.core.net.send(n_pid, MSG_RESOURCE_QUERY, q_payload)
 
-        return {"action": "RECORDED", "should_disconnect_offender": False}
+    def on_age_complete(self, engine, age, done):
+        if self.on_age_done is not None:
+            self.on_age_done(engine, age, done)
+        else:
+            done()
 
-    def record_pong_from_peer(self, peer_seat: int) -> None:
-        """Marks any active incident probing peer_seat as answered (so we will NOT corroborate)."""
-        for inc in self.incidents.values():
-            if inc.offending_peer_seat == peer_seat and not inc.resolved_disconnected:
-                inc.local_pong_received = True
+    def on_draft_complete(self, engine):
+        if self.on_game_done is not None:
+            self.on_game_done(engine)
 
-    def poll_incident_pings(
-        self,
-        live_seats: Set[int],
-        now: Optional[float] = None,
-    ) -> Tuple[List[Tuple[int, str]], List[Dict], List[int]]:
-        ts = time.monotonic() if now is None else now
-        pings_to_send: List[Tuple[int, str]] = []
-        errors_to_broadcast: List[Dict] = []
-        disconnected_seats: List[int] = []
+    def tick(self) -> None:
+        """Polls T_RESOURCE_TIMEOUT retries and finalizes pending purchases."""
+        if self._active_resolve is None:
+            return
 
-        for inc in self.incidents.values():
-            if inc.resolved_disconnected or inc.local_pong_received:
-                continue
-            if self.self_seat == inc.offending_peer_seat or self.self_seat in inc.corroborated_by_seats:
-                continue
-            if inc.local_ping_sent_at is None:
-                continue
+        now = self.core.clock()
+        resends, _ = self.trading.poll_query_timeouts(now=now)
+        for neighbor_seat, q_payload in resends:
+            n_pid = self.core.m.peer_at_seat(neighbor_seat)
+            if n_pid is not None:
+                self.core.net.send(n_pid, MSG_RESOURCE_QUERY, q_payload)
 
-            if (ts - inc.local_ping_sent_at) >= self.timeout_sec:
-                if inc.local_ping_attempts == 1:
-                    inc.local_ping_attempts = 2
-                    inc.local_ping_sent_at = ts
-                    pings_to_send.append((inc.offending_peer_seat, inc.incident_id))
-                elif inc.local_ping_attempts >= 2:
-                    inc.corroborated_by_seats.add(self.self_seat)
-                    errors_to_broadcast.append(
-                        {
-                            "code": "TIMEOUT",
-                            "offending_peer": inc.offending_peer_seat,
-                            "detail": f"Corroborated TIMEOUT for seat {inc.offending_peer_seat}",
-                            "incident_id": inc.incident_id,
-                        }
-                    )
-                    required_voters = {s for s in live_seats if s != inc.offending_peer_seat}
-                    if required_voters and required_voters.issubset(inc.corroborated_by_seats):
-                        inc.resolved_disconnected = True
-                        disconnected_seats.append(inc.offending_peer_seat)
+        if any(not q["timed_out"] for q in self.trading.pending_queries.values()):
+            return
 
-        return pings_to_send, errors_to_broadcast, disconnected_seats
+        ctx = self._active_resolve
+        self._active_resolve = None
+        me = self.core.m.my_id
+        plan = ctx["plan"]
+        available_for_trade = self.coins_by_pid[me] - plan.coin_cost_to_bank
+
+        ok, purchases = self.trading.finalize_purchases(plan.missing_resources, available_for_trade)
+        if not ok:
+            self.coins_by_pid[me] += 3
+            fallback = self.trading.build_fallback_discard_announcement(ctx["age"], ctx["turn"])
+            self.core.net.broadcast(MSG_ACTION_ANNOUNCE, fallback)
+            ctx["done"]("DISCARD")
+            return
+
+        bought_log = []
+        total_trade_coins = 0
+        for p in purchases:
+            seller_pid = self.core.m.peer_at_seat(p.from_seat)
+            self.core.net.send(
+                seller_pid,
+                MSG_RESOURCE_BUY,
+                {"resource": p.resource, "qty": p.qty, "coins": p.total_coins},
+            )
+            bought_log.append({"from_seat": p.from_seat, "resource": p.resource, "qty": p.qty})
+            total_trade_coins += p.total_coins
+
+        self.coins_by_pid[me] -= (plan.coin_cost_to_bank + total_trade_coins)
+        self._record_built_card(me, ctx["card_id"])
+        announce = {
+            "action": "BUILD",
+            "age": ctx["age"],
+            "turn": ctx["turn"],
+            "card_id": ctx["card_id"],
+            "cost_paid": {"coins": plan.coin_cost_to_bank, "resources_bought": bought_log},
+        }
+        self.core.net.broadcast(MSG_ACTION_ANNOUNCE, announce)
+        ctx["done"]("BUILD")
+
+    # --- Wire Handlers ---
+    def _on_resource_query(self, sender_pid: int, payload: Dict) -> None:
+        me = self.core.m.my_id
+        direction = "LEFT" if sender_pid == self.core.m.left_of(me) else "RIGHT"
+        offer = self.trading.handle_incoming_query(
+            seller_view=self.tableaux[me],
+            buyer_view=self.tableaux[sender_pid],
+            buyer_direction_from_seller=direction,
+            resource=payload["resource"],
+            requested_qty=payload["qty"],
+        )
+        self.core.net.send(sender_pid, MSG_RESOURCE_OFFER, offer)
+
+    def _on_resource_offer(self, sender_pid: int, payload: Dict) -> None:
+        sender_seat = self.tableaux[sender_pid].seat
+        self.trading.record_incoming_offer(sender_seat, payload)
+        self.tick()
+
+    def _on_resource_buy(self, sender_pid: int, payload: Dict) -> None:
+        sender_seat = self.tableaux[sender_pid].seat
+        self.trading.handle_incoming_buy(
+            buyer_seat=sender_seat,
+            resource=payload["resource"],
+            qty=payload["qty"],
+            coins=payload["coins"],
+        )
+        self.coins_by_pid[self.core.m.my_id] += payload["coins"]
+
+    def _on_action_announce(self, sender_pid: int, payload: Dict) -> None:
+        if sender_pid not in self.tableaux:
+            return
+        act = payload["action"]
+        if act == "BUILD":
+            self._record_built_card(sender_pid, payload["card_id"])
+            cp = payload["cost_paid"]
+            self.coins_by_pid[sender_pid] -= cp["coins"]
+            for item in cp["resources_bought"]:
+                seller_pid = self.core.m.peer_at_seat(item["from_seat"])
+                direction = "LEFT" if seller_pid == self.core.m.left_of(sender_pid) else "RIGHT"
+                unit_p = compute_unit_price(self.tableaux[sender_pid], direction, item["resource"])
+                spent = item["qty"] * unit_p
+                self.coins_by_pid[sender_pid] -= spent
+                if seller_pid is not None:
+                    self.coins_by_pid[seller_pid] += spent
+        elif act == "WONDER_STAGE":
+            self.tableaux[sender_pid].built_wonder_stages.add(payload["stage_index"])
+        elif act == "DISCARD":
+            self.coins_by_pid[sender_pid] += 3
+
+    def _record_built_card(self, pid: int, card_id: str) -> None:
+        tab = self.tableaux[pid]
+        tab.built_cards.append(card_id)
+        card = self.card_db.get(card_id, {})
+        for res, qty in card.get("produces", {}).items():
+            tab.tradable_production[res] = tab.tradable_production.get(res, 0) + qty
+
+
+def attach_to_core(core, card_db=None, wonder_db=None, **kwargs) -> ResourceTradingHooks:
+    """One-line helper to bind ResourceTradingHooks onto Derk's GameCore instance."""
+    hooks = ResourceTradingHooks(core, card_db=card_db, wonder_db=wonder_db, **kwargs)
+    core.hooks = hooks
+    return hooks

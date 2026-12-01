@@ -1,6 +1,9 @@
+"""
+test_7wd.py — Unit, Protocol Compliance, and Interoperability Test Suite
+Assigned to: Craig Xander Hing
+"""
 
 import hashlib
-import secrets
 import struct
 import unittest
 
@@ -9,33 +12,10 @@ from codec import (
     FLAG_RETRANSMIT,
     HEADER_SIZE,
     LOBBY_SENDER_SENTINEL,
-    MAX_DATAGRAM_SIZE,
     MESSAGE_NAMES,
-    MSG_ACTION_ANNOUNCE,
-    MSG_AGE_END,
-    MSG_CARD_COMMIT,
     MSG_CARD_REVEAL,
-    MSG_DIRECT_MESSAGE,
-    MSG_DISCONNECT,
-    MSG_ERROR,
-    MSG_GAME_END,
-    MSG_GROUP_MESSAGE,
-    MSG_HAND_PASS,
     MSG_HELLO,
-    MSG_HELLO_ACK,
-    MSG_LOBBY_LEAVE,
-    MSG_LOBBY_PRESENCE,
-    MSG_LOBBY_START_ACK,
-    MSG_LOBBY_START_VOTE,
-    MSG_PING,
-    MSG_PONG,
-    MSG_RESOURCE_BUY,
-    MSG_RESOURCE_OFFER,
-    MSG_RESOURCE_QUERY,
-    MSG_RING_CONFIRM,
     MSG_SCORE_REPORT,
-    MSG_SEED_COMMIT,
-    MSG_SEED_REVEAL,
     PacketValidationError,
     build_action_announce,
     build_age_end,
@@ -69,13 +49,13 @@ from codec import (
 from resource_trading import (
     PeerTableauView,
     ResourceTradingManager,
+    attach_to_core,
     compute_unit_price,
     evaluate_build_affordability,
 )
 import constants
 import states
 import verboseLogger
-import military_scoring
 
 
 class TestCodecAllMessages(unittest.TestCase):
@@ -132,7 +112,6 @@ class TestCodecAllMessages(unittest.TestCase):
         self.assertEqual(seen_types, set(MESSAGE_NAMES.keys()))
 
     def test_header_flags_and_reserved_bits(self):
-        # Reserved flag bits (2..7) and reserved byte MUST be zero on send and ignored on receipt
         raw = serialize_packet(
             MSG_HELLO, self.session_id, 1, {}, flags=0xFF, seq_num=1, ack_num=0
         )
@@ -140,7 +119,6 @@ class TestCodecAllMessages(unittest.TestCase):
         self.assertEqual(flags, FLAG_ACK | FLAG_RETRANSMIT)
         self.assertEqual(reserved, 0)
 
-        # Simulate foreign peer sending non-zero reserved bits/byte
         mutated = bytearray(raw)
         mutated[2] = 0xFC | FLAG_ACK
         mutated[3] = 0xAA
@@ -149,7 +127,6 @@ class TestCodecAllMessages(unittest.TestCase):
         self.assertFalse(parsed["is_retransmit"])
 
     def test_malformed_and_rule_violations_rejected(self):
-        # 1. CARD_REVEAL with DISCARD must NOT include card_id
         with self.assertRaises(PacketValidationError):
             serialize_packet(
                 MSG_CARD_REVEAL, self.session_id, 1,
@@ -157,11 +134,9 @@ class TestCodecAllMessages(unittest.TestCase):
                 seq_num=1,
             )
 
-        # 2. Turn 6 HAND_PASS must have empty cards list
         with self.assertRaises(PacketValidationError):
             build_hand_pass(self.session_id, 1, seq=1, ack=0, age=1, turn=6, cards=["Tavern"])
 
-        # 3. SCORE_REPORT with mismatched total raises SCORE_MISMATCH
         with self.assertRaises(PacketValidationError) as ctx:
             serialize_packet(
                 MSG_SCORE_REPORT, self.session_id, 1,
@@ -170,16 +145,14 @@ class TestCodecAllMessages(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.error_code, "SCORE_MISMATCH")
 
-        # 4. Chat message > 1000 UTF-8 bytes rejected
         with self.assertRaises(PacketValidationError):
             build_group_message(self.session_id, 1, seq=1, ack=0, text="x" * 1001)
 
-        # 5. Datagram > 1200 bytes rejected
         with self.assertRaises(PacketValidationError):
             build_hand_pass(self.session_id, 1, seq=1, ack=0, age=1, turn=1, cards=["CardNameLong" * 10] * 15)
 
 
-class TestResourceTradingAndConsensus(unittest.TestCase):
+class TestResourceTrading(unittest.TestCase):
     def setUp(self):
         self.buyer = PeerTableauView(
             seat=0, peer_id=1, wonder_board="Olympia", wonder_side="B",
@@ -195,27 +168,22 @@ class TestResourceTradingAndConsensus(unittest.TestCase):
         )
 
     def test_discount_pricing_rules(self):
-        # Base price is 2 coins
         self.assertEqual(compute_unit_price(self.buyer, "LEFT", "STONE"), 2)
         self.assertEqual(compute_unit_price(self.buyer, "RIGHT", "STONE"), 2)
         self.assertEqual(compute_unit_price(self.buyer, "LEFT", "GLASS"), 2)
 
-        # West Trading Post -> 1 coin raw materials from LEFT only
         self.buyer.built_cards.append("West Trading Post")
         self.assertEqual(compute_unit_price(self.buyer, "LEFT", "STONE"), 1)
         self.assertEqual(compute_unit_price(self.buyer, "RIGHT", "STONE"), 2)
         self.assertEqual(compute_unit_price(self.buyer, "LEFT", "GLASS"), 2)
 
-        # East Trading Post -> 1 coin raw materials from RIGHT
         self.buyer.built_cards.append("East Trading Post")
         self.assertEqual(compute_unit_price(self.buyer, "RIGHT", "CLAY"), 1)
 
-        # Marketplace -> 1 coin manufactured goods from EITHER neighbor
         self.buyer.built_cards.append("Marketplace")
         self.assertEqual(compute_unit_price(self.buyer, "LEFT", "GLASS"), 1)
         self.assertEqual(compute_unit_price(self.buyer, "RIGHT", "PAPYRUS"), 1)
 
-        # Olympia Side B Stage 1 -> 1 coin raw materials from EITHER neighbor (never < 1)
         buyer_olympia = PeerTableauView(
             seat=0, peer_id=1, wonder_board="Olympia", wonder_side="B", built_wonder_stages={1}
         )
@@ -224,7 +192,6 @@ class TestResourceTradingAndConsensus(unittest.TestCase):
         self.assertEqual(compute_unit_price(buyer_olympia, "LEFT", "GLASS"), 2)
 
     def test_pre_commit_affordability_and_chaining(self):
-        # Needs 1 WOOD (self), 1 STONE, 1 GLASS -> missing 1 STONE + 1 GLASS = 4 coins without discounts
         res = evaluate_build_affordability(
             buyer=self.buyer,
             buyer_coins=3,
@@ -236,7 +203,6 @@ class TestResourceTradingAndConsensus(unittest.TestCase):
         self.assertFalse(res.affordable)
         self.assertEqual(res.total_coin_cost, 4)
 
-        # With 4 coins, it becomes affordable
         res_ok = evaluate_build_affordability(
             buyer=self.buyer,
             buyer_coins=4,
@@ -247,7 +213,6 @@ class TestResourceTradingAndConsensus(unittest.TestCase):
         )
         self.assertTrue(res_ok.affordable)
 
-        # With prerequisite Baths built, Aqueduct chains for 0 coins
         self.buyer.built_cards.append("Baths")
         res_chain = evaluate_build_affordability(
             buyer=self.buyer,
@@ -262,18 +227,22 @@ class TestResourceTradingAndConsensus(unittest.TestCase):
         self.assertTrue(res_chain.is_free_chain)
         self.assertEqual(res_chain.total_coin_cost, 0)
 
-    def test_query_offer_buy_flow_and_timeout_fallback(self):
-        buyer_mgr = ResourceTradingManager(self_seat=0, self_peer_id=1, timeout_sec=5.0)
+    def test_query_offer_buy_flow_and_timeout_delegation(self):
+        timed_out_neighbors = []
+
+        buyer_mgr = ResourceTradingManager(
+            self_seat=0,
+            self_peer_id=1,
+            timeout_sec=5.0,
+            on_resource_timeout=timed_out_neighbors.append,
+        )
         seller_mgr = ResourceTradingManager(self_seat=2, self_peer_id=3, timeout_sec=5.0)
 
-        # Buyer queries Left neighbor (seat 2) for 1 ORE at t=10.0
         q_payload = buyer_mgr.register_outgoing_query(neighbor_seat=2, resource="ORE", qty=1, now=10.0)
-
-        # Seller responds with offer
         offer_payload = seller_mgr.handle_incoming_query(
             seller_view=self.left,
             buyer_view=self.buyer,
-            buyer_direction_from_seller="RIGHT",  # Buyer is to seller's RIGHT -> seller is to buyer's LEFT
+            buyer_direction_from_seller="RIGHT",
             resource=q_payload["resource"],
             requested_qty=q_payload["qty"],
         )
@@ -285,58 +254,25 @@ class TestResourceTradingAndConsensus(unittest.TestCase):
         self.assertEqual(len(purchases), 1)
         self.assertEqual(purchases[0].total_coins, 2)
 
-        # Seller validates RESOURCE_BUY
         self.assertTrue(seller_mgr.handle_incoming_buy(buyer_seat=0, resource="ORE", qty=1, coins=2))
         self.assertEqual(seller_mgr.coins_earned_this_turn, 2)
 
-        # Now test timeout -> single retry -> fallback discard
         buyer_mgr.reset_turn_state()
         buyer_mgr.register_outgoing_query(neighbor_seat=2, resource="STONE", qty=1, now=100.0)
 
-        # At t=105.0 (1st timeout), should retry once
         resends, unresponsive = buyer_mgr.poll_query_timeouts(now=105.0)
         self.assertEqual(len(resends), 1)
         self.assertEqual(unresponsive, [])
+        self.assertEqual(timed_out_neighbors, [])
 
-        # At t=110.0 (2nd timeout), neighbor marked unresponsive -> finalize_purchases fails -> DISCARD fallback
         resends2, unresponsive2 = buyer_mgr.poll_query_timeouts(now=110.0)
         self.assertEqual(resends2, [])
         self.assertEqual(unresponsive2, [2])
+        self.assertEqual(timed_out_neighbors, [2])
+
         ok2, _ = buyer_mgr.finalize_purchases(missing_resources={"STONE": 1}, available_coins=5)
         self.assertFalse(ok2)
         self.assertEqual(buyer_mgr.build_fallback_discard_announcement(1, 2), {"action": "DISCARD", "age": 1, "turn": 2})
-
-    def test_consensus_incident_corroboration(self):
-        # 3-player game: seats {0, 1, 2}. Seat 0 reports seat 2 timed out on RESOURCE_QUERY.
-        live_seats = {0, 1, 2}
-        mgr0 = ResourceTradingManager(self_seat=0, self_peer_id=1, timeout_sec=5.0)
-        mgr1 = ResourceTradingManager(self_seat=1, self_peer_id=2, timeout_sec=5.0)
-
-        err_payload = mgr0.create_local_timeout_incident(offending_peer_seat=2, now=10.0)
-        inc_id = err_payload["incident_id"]
-
-        # Seat 1 receives Seat 0's ERROR -> must send PING to Seat 2 first (cannot unilaterally disconnect)
-        step1 = mgr1.receive_timeout_error_report(sender_seat=0, error_payload=err_payload, live_seats=live_seats, now=10.1)
-        self.assertEqual(step1["action"], "SEND_PING")
-        self.assertFalse(step1["should_disconnect_offender"])
-
-        # 1st PING times out at t=15.1 -> Seat 1 sends 2nd PING
-        pings, errs, disc = mgr1.poll_incident_pings(live_seats=live_seats, now=15.1)
-        self.assertEqual(pings, [(2, inc_id)])
-        self.assertEqual(errs, [])
-        self.assertEqual(disc, [])
-
-        # 2nd PING times out at t=20.1 -> Seat 1 broadcasts corroborating ERROR with same incident_id
-        # Since live_seats - {2} == {0, 1} and both have now corroborated, Seat 1 reaches DISCONNECT consensus
-        pings2, errs2, disc2 = mgr1.poll_incident_pings(live_seats=live_seats, now=20.1)
-        self.assertEqual(pings2, [])
-        self.assertEqual(len(errs2), 1)
-        self.assertEqual(errs2[0]["incident_id"], inc_id)
-        self.assertEqual(disc2, [2])
-
-        # Seat 0 receives Seat 1's corroborating ERROR and also reaches DISCONNECT consensus
-        step2 = mgr0.receive_timeout_error_report(sender_seat=1, error_payload=errs2[0], live_seats=live_seats, now=20.2)
-        self.assertTrue(step2["should_disconnect_offender"])
 
 
 class TestTeamModuleInterop(unittest.TestCase):
@@ -350,11 +286,26 @@ class TestTeamModuleInterop(unittest.TestCase):
         pkt = build_resource_query(sid, sender_peer_id=1, seq=4, ack=3, resource="CLAY", qty=1)
         logger.logRawPacket("SEND", pkt, unpack_for_verbose_logger, peerAddress=("127.0.0.1", 9000))
 
-    def test_interop_with_military_scoring(self):
-        res = military_scoring.age_resolve_military(
-            age=2, seat=0, ring_seats=[0, 1, 2], shields_by_seat={0: 3, 1: 1, 2: 4}, active_seats={0, 1, 2}
-        )
-        self.assertEqual(res["tokens_net"], 2)  # +3 vs right (seat 1), -1 vs left (seat 2)
+    def test_interop_with_derk_game_core(self):
+        """Verifies attach_to_core connects directly to Derk's GameCore if his files are present."""
+        try:
+            from game_core import GameCore
+        except ImportError:
+            self.skipTest("Derk's game_core.py not in directory")
+
+        class DummyTransport:
+            def __init__(self):
+                self.sent = []
+            def send(self, pid, msg_type, payload, reliable=True):
+                self.sent.append((pid, msg_type, payload, reliable))
+
+        transport = DummyTransport()
+        core = GameCore(my_id=1, peer_ids=[1, 2, 3], transport=transport, log=lambda *a: None)
+        hooks = attach_to_core(core)
+        self.assertIs(core.hooks, hooks)
+        self.assertIn(0x0E, core.extra_handlers)
+        self.assertIn(0x0F, core.extra_handlers)
+        self.assertIn(0x10, core.extra_handlers)
 
 
 if __name__ == "__main__":
