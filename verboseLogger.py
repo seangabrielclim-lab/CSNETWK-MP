@@ -39,33 +39,33 @@ class verboseMode:
         print(
             f"[{own.timeStamp()}] [{own.peerLabel}] [{path}] "
             f"{message_label}{addressPart} | version={version} flag=0x{flag:02X} "
-            f"session={sessionHex} sender = 0x{senderid:04X} "
+            f"session={sessionHex} sender=0x{senderid:04X} "
             f"seq={seq} ack={ack} len={payloadLength} | payload={payloadStr}"
         )
 
-    def logRawPacket(own, path, rawBytes, unpackFN, peerAddress = None):
+    def logRawPacket(own, path, rawBytes, unpackFN, peerAddress=None):
         if not own.allowed:
             return
 
         unpacked = unpackFN(rawBytes)
 
         if unpacked is None:
-            sufixPeer = f" peer={peerAddress}" if peerAddress is not None else ""
+            suffix_peer = f" peer={peerAddress}" if peerAddress is not None else ""
 
             print (
                 f"[{own.timeStamp()}] [{own.peerLabel}] [{path}] "
-                f"MALFORMED/UNPARSED ({len(rawBytes)} bytes){sufixPeer}"
+                f"MALFORMED/UNPARSED ({len(rawBytes)} bytes){suffix_peer}"
             )
 
             return
 
         header, body = unpacked
-        own.messageLog(path, header, body, peerAddress = peerAddress)
+        own.messageLog(path, header, body, peerAddress=peerAddress)
 
     def handleRuntimeCommand(own, line):
-        cmd = line.strip().lower()
+        cmd = " ".join(line.strip().lower().split())
 
-        if cmd in ("/verbose", "/v"):
+        if cmd in ("/verbose", "/v", "/verbose toggle", "/v toggle", "verbose toggle"):
             own.switch()
             return True
         
