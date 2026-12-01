@@ -758,11 +758,4 @@ def attach_to_core(core, card_db=None, wonder_db=None, **kwargs) -> ResourceTrad
     """
     hooks = ResourceTradingHooks(core, card_db=card_db, wonder_db=wonder_db, **kwargs)
     core.hooks = hooks
-    orig_tick = core.tick
-
-    def _wrapped_tick():
-        orig_tick()
-        hooks.tick()
-
-    core.tick = _wrapped_tick
     return hooks

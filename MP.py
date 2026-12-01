@@ -10,6 +10,7 @@ from states import State
 import time
 from transport import Transport 
 from game_core import GameCore
+from resource_trading import attach_to_core
 
 GAME_PORT = 0
 listening = True
@@ -298,7 +299,7 @@ while not done:
                 state = State.ABORT
             else:
                 core = GameCore(my_id, sorted(live | {my_id}), transport)
-                # attach_to_core(core, card_db=..., wonder_db=...)  <- must happen before core.start()
+                attach_to_core(core)
                 transport.set_handler(core.dispatch)
                 transport.on_channel_failed = core.channel_failed
                 core.m.listeners.append(lambda pid, reason: transport.close_channel(pid))
