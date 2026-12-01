@@ -145,5 +145,8 @@ class GameCore:
                 self.ceremony.tick()
                 if self.draft:
                     self.draft.tick()
+                    hook_tick = getattr(self.hooks, "tick", None)   # e.g. resource trading timeouts
+                    if callable(hook_tick):
+                        hook_tick()
             except Exception:
                 self.log("BUG", f"exception in tick:\n{traceback.format_exc()}")
