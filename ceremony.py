@@ -1,5 +1,5 @@
 # ceremony.py - Randomness Ceremony & Ring/Wonder/Guild/deck derivation (RFC 7.6)
-# Sections: PRNG (ChaCha20) | card tables | the ceremony itself
+# Sections: PRNG (ChaCha20) | card database loader | the ceremony itself
 import struct
 import hashlib
 import secrets
@@ -85,70 +85,103 @@ def age_rng(seed, age):
     return ChaChaRNG(seed, bytes(11) + bytes([age]))
 
 
-# Card tables. Names must match the official card database exactly.
-# "Lumber Yard": [3, 4] = 1 copy with 3 players, 2 copies with 4+.
+# Card database (RFC Appendix A companion data), read from the official CSV files
+# ("Card Database 7WD - ... .csv") that sit next to this file.
+# CARDS[name]            -> color, cost, coin_cost, chain_from, chain_to, produces,
+#                           produces_choice, vp, shields, science, coins_gain, effect
+# WONDERS[(board, side)] -> starting_resource, stages
+# Deck composition per player count comes from the "Count @Np" columns (7.7).
+import csv
+import os
+import re
+
+_DIR = os.path.dirname(os.path.abspath(__file__))
+_CSV = "Card Database 7WD - {}.csv"
+_NONE = ("", "—", "-")
 
 
-AGE1_CARDS = {
-    # brown
-    "Lumber Yard": [3, 4], "Stone Pit": [3, 5], "Clay Pool": [3, 5],
-    "Ore Vein": [3, 4], "Tree Farm": [6], "Excavation": [4],
-    "Clay Pit": [3], "Timber Yard": [3], "Forest Cave": [5], "Mine": [6],
-    # grey
-    "Loom": [3, 6], "Glassworks": [3, 6], "Press": [3, 6],
-    # blue
-    "Pawnshop": [4, 7], "Baths": [3, 7], "Altar": [3, 5], "Theater": [3, 6],
-    # yellow
-    "Tavern": [4, 5, 7], "East Trading Post": [3, 7],
-    "West Trading Post": [3, 7], "Marketplace": [3, 6],
-    # red
-    "Stockade": [3, 7], "Barracks": [3, 5], "Guard Tower": [3, 4],
-    # green
-    "Apothecary": [3, 5], "Workshop": [3, 7], "Scriptorium": [3, 4],
-}
+def _rows(sheet):
+    """Data rows of one sheet as dicts (the title lines above the header are skipped)."""
+    with open(os.path.join(_DIR, _CSV.format(sheet)), encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.reader(f))
+    start = next(i for i, r in enumerate(rows) if r and r[0] in ("Card Name", "Board"))
+    header = rows[start]
+    return [dict(zip(header, r)) for r in rows[start + 1:] if r and r[0].strip()]
 
-AGE2_CARDS = {
-    # brown
-    "Sawmill": [3, 4], "Quarry": [3, 4], "Brickyard": [3, 4], "Foundry": [3, 4],
-    # grey
-    "Loom": [3, 5], "Glassworks": [3, 5], "Press": [3, 5],
-    # blue
-    "Aqueduct": [3, 7], "Temple": [3, 6], "Statue": [3, 7], "Courthouse": [3, 5],
-    # yellow
-    "Forum": [3, 6, 7], "Caravansery": [3, 5, 6], "Vineyard": [3, 6], "Bazar": [4, 7],
-    # red
-    "Walls": [3, 7], "Training Ground": [4, 6, 7], "Stables": [3, 5],
-    "Archery Range": [3, 6],
-    # green
-    "Dispensary": [3, 4], "Laboratory": [3, 5], "Library": [3, 6], "School": [3, 7],
-}
 
-AGE3_CARDS = {  # guilds are added separately (k + 2 of them)
-    # blue
-    "Pantheon": [3, 6], "Gardens": [3, 4], "Town Hall": [3, 5, 6],
-    "Palace": [3, 7], "Senate": [3, 5],
-    # yellow
-    "Haven": [3, 4], "Lighthouse": [3, 6], "Chamber of Commerce": [4, 6],
-    "Arena": [3, 5, 7],
-    # red
-    "Fortifications": [3, 7], "Circus": [4, 5, 6], "Arsenal": [3, 4, 7],
-    "Siege Workshop": [3, 5],
-    # green
-    "Lodge": [3, 6], "Observatory": [3, 7], "University": [3, 4],
-    "Academy": [3, 7], "Study": [3, 5],
-}
+def _names(text):
+    return [] if text.strip() in _NONE else [n.strip() for n in text.split(",")]
 
-GUILDS = [
-    "Workers Guild", "Craftsmens Guild", "Traders Guild", "Philosophers Guild",
-    "Spies Guild", "Strategists Guild", "Shipowners Guild", "Scientists Guild",
-    "Magistrates Guild", "Builders Guild",
-]
 
-WONDER_BOARDS = [
-    "Alexandria", "Babylon", "Ephesos", "Gizah", "Halikarnassos", "Olympia", "Rhodos",
-]
+def _cost(text):
+    """'2 Clay, 1 Textile' -> ({'CLAY': 2, 'TEXTILE': 1}, 0); '1 coin' -> ({}, 1); 'Free' -> ({}, 0)"""
+    res, coins = {}, 0
+    for part in _names("" if text.strip() == "Free" else text):
+        qty, what = part.split(" ", 1)
+        if what.startswith("coin"):
+            coins += int(qty)
+        else:
+            res[what.upper()] = int(qty)
+    return res, coins
 
-AGE_TABLES = {1: AGE1_CARDS, 2: AGE2_CARDS, 3: AGE3_CARDS}
+
+def _effect(text):
+    """Pull the machine-readable parts out of an Effect cell; the full text is kept too."""
+    fx = {"effect": text}
+    m = re.match(r"Produces (\d+) (\w+)$", text)
+    if m:
+        fx["produces"] = {m.group(2).upper(): int(m.group(1))}
+    m = re.match(r"Produces 1 of: ([^(]+)", text)
+    if m:
+        fx["produces_choice"] = [r.strip().upper() for r in m.group(1).split(",")]
+        fx["choice_tradable"] = "cannot be sold" not in text
+    m = re.search(r"(\d+) Victory Points? \(fixed", text)
+    if m:
+        fx["vp"] = int(m.group(1))
+    m = re.search(r"(\d+) Military Shields?", text)
+    if m:
+        fx["shields"] = int(m.group(1))
+    m = re.search(r"Science symbol: (Compass|Tablet|Gear)", text)
+    if m:
+        fx["science"] = m.group(1).upper()
+    elif "Science symbol: player's choice" in text:
+        fx["science"] = "ANY"
+    m = re.search(r"Gain (\d+) coins immediately", text)
+    if m:
+        fx["coins_gain"] = int(m.group(1))
+    return fx
+
+
+def _card(row):
+    cost, coins = _cost(row["Cost to Build"])
+    card = {"color": row["Color"].upper(), "cost": cost, "coin_cost": coins,
+            "chain_from": _names(row.get("Free-Build After (Chain From)", "")),
+            "chain_to": _names(row.get("Enables Free Build Of (Chain To)", ""))}
+    card.update(_effect(row["Effect"]))
+    return card
+
+
+CARDS = {}          # name -> card (Loom, Press, Glassworks are identical in Age I and II)
+AGE_TABLES = {}     # age -> {name: {"3": copies, ..., "7": copies}}
+for _age, _sheet in ((1, "Age I Cards"), (2, "Age II Cards"), (3, "Age III Cards")):
+    AGE_TABLES[_age] = {}
+    for _row in _rows(_sheet):
+        CARDS.setdefault(_row["Card Name"], {**_card(_row), "ages": []})["ages"].append(_age)
+        AGE_TABLES[_age][_row["Card Name"]] = {str(k): int(_row[f"Count @{k}p"]) for k in range(3, 8)}
+GUILDS = []
+for _row in _rows("Guild Cards (Age III)"):
+    CARDS[_row["Card Name"]] = {**_card(_row), "ages": [3]}
+    GUILDS.append(_row["Card Name"])
+GUILDS.sort()
+AGE1_CARDS, AGE2_CARDS, AGE3_CARDS = AGE_TABLES[1], AGE_TABLES[2], AGE_TABLES[3]
+
+WONDERS = {}        # (board, side) -> {"starting_resource": ..., "stages": [...]}
+for _row in _rows("Wonder Boards"):
+    _w = WONDERS.setdefault((_row["Board"], _row["Side"]),
+                            {"starting_resource": _row["Starting Resource"].upper(), "stages": []})
+    _stage_cost, _ = _cost(_row["Cost to Build"])
+    _w["stages"].append({"cost": _stage_cost, **_effect(_row["Effect"])})
+WONDER_BOARDS = sorted({board for board, _ in WONDERS})
 
 HAND_SIZE = 7
 TURNS_PER_AGE = 6
@@ -157,8 +190,8 @@ TURNS_PER_AGE = 6
 def base_deck(age, k, guilds=()):
     """Unshuffled deck for this Age and player count, in canonical (sorted) order."""
     deck = []
-    for name, counts in AGE_TABLES[age].items():
-        deck += [name] * sum(1 for c in counts if c <= k)
+    for name, count in AGE_TABLES[age].items():
+        deck += [name] * count[str(k)]
     if age == 3:
         deck += list(guilds)
     return sorted(deck)
