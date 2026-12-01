@@ -31,19 +31,14 @@ Elijah Rexson Mayor
 **Work Distribution Matrix**
 Derk Cheng
 - Randomness Ceremony & Ring/Wonder/Guild derivation (commit-reveal)
- > filename.py
- > filename.py
- > filename.py
+ > ceremony.py
 
 - Draft Turn engine (commit-reveal, hand pass, all Ages and turns)
- > filename.py
- > filename.py
- > filename.py
+ > draft.py
+ > game_core.py
 
 - Peer disconnection consensus & error handling
- > filename.py
- > filename.py
- > filename.py
+ > disconnect.py
 
 Craig Xander Hing
 - Resource Trading logic
@@ -102,10 +97,10 @@ AI-assisted tools were used during the creation of this machine project to assis
      - AI-assisted tool: Gemini
      - Overview: AI was used to format codes for message types in "get_name_message." It also verified that the names/codes of message types align with the protocol/scoring constants.
        
-3. Project task name
-   > Type of AI usage
-     - AI-assisted tool: Tool
-     - Overview: How it was used.
+3. Randomness Ceremony, Draft Turn engine, and Peer disconnection consensus & error handling
+   > Testing and debugging
+     - AI-assisted tool: Gemini
+     - Overview: AI was used to find deadlocks and inconsistent disconnections in a literal reading of the RFC, which were then fixed.
    > Type of AI usage
      - AI-assisted tool: Tool
      - Overview: How it was used.
