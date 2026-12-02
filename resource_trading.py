@@ -549,7 +549,7 @@ class ResourceTradingHooks(_BaseDraftHooks):
                 announce = {"action": "DISCARD", "age": age, "turn": turn}
             else:
                 stage_idx = len(self.tableaux[me].built_wonder_stages) + 1
-                self.tableaux[me].built_wonder_stages.add(stage_idx)
+                self._record_wonder_stage(me, stage_idx)
                 announce = {"action": "WONDER_STAGE", "age": age, "turn": turn, "stage_index": stage_idx}
             self.core.net.broadcast(MSG_ACTION_ANNOUNCE, announce)
             done(action)
@@ -739,7 +739,7 @@ class ResourceTradingHooks(_BaseDraftHooks):
                 if seller_pid is not None:
                     self.coins_by_pid[seller_pid] += spent
         elif act == "WONDER_STAGE":
-            self.tableaux[sender_pid].built_wonder_stages.add(payload["stage_index"])
+            self._record_wonder_stage(sender_pid, payload["stage_index"])
         elif act == "DISCARD":
             self.coins_by_pid[sender_pid] += 3
 
@@ -749,6 +749,19 @@ class ResourceTradingHooks(_BaseDraftHooks):
         card = self.card_db.get(card_id, {})
         for res, qty in card.get("produces", {}).items():
             tab.tradable_production[res] = tab.tradable_production.get(res, 0) + qty
+        if "produces_choice" in card:
+            tab.self_choice_production.append(set(card["produces_choice"]))
+
+    def _record_wonder_stage(self, pid: int, stage_index: int) -> None:
+        tab = self.tableaux[pid]
+        tab.built_wonder_stages.add(stage_index)
+        stages = self.wonder_db.get((tab.wonder_board, tab.wonder_side), {}).get("stages", [])
+        if 1 <= stage_index <= len(stages):
+            stage = stages[stage_index - 1]
+            for res, qty in stage.get("produces", {}).items():
+                tab.tradable_production[res] = tab.tradable_production.get(res, 0) + qty
+            if "produces_choice" in stage:
+                tab.self_choice_production.append(set(stage["produces_choice"]))                    
 
 
 def attach_to_core(core, card_db=None, wonder_db=None, **kwargs) -> ResourceTradingHooks:
